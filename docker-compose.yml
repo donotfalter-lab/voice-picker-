@@ -26,8 +26,13 @@ services:
       - "${API_PORT:-8000}:8000"
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+      # pytest rebuilds this database before every test; never the real one.
+      TEST_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}_test
     volumes:
       - ./backend:/app
+      # schema.sql + seed.sql, read by the tests to rebuild warehouse_test.
+      - ./db:/db:ro
     depends_on:
       postgres:
         condition: service_healthy
