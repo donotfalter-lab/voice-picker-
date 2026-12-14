@@ -22,7 +22,7 @@
   font-size: 1.5rem;
   font-weight: 700;
 }
-.top-bar .small-button {
+.top-bar .voice-controls {
   margin-left: auto;
 }
 
@@ -301,4 +301,75 @@
 .label-empty {
   background: #555;
   color: #eee;
+}
+.say .note {
+  margin-left: 8px;
+  font-size: 0.8rem;
+  font-weight: 400;
+  color: #999;
+}
+
+/* ---- Voice controls (top bar) ---- */
+.voice-controls {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.voice-unsupported {
+  max-width: 420px;
+  font-size: 0.95rem;
+  color: var(--warn);
+}
+.mic-button {
+  min-height: 56px;
+  min-width: 130px;
+  padding: 0 20px;
+  font-size: 1.2rem;
+  font-weight: 800;
+  color: var(--text);
+  background: transparent;
+  border: 3px solid var(--text);
+  border-radius: 28px;
+}
+.mic-button.mic-on {
+  color: #000;
+  background: var(--ok);
+  border-color: var(--ok);
+}
+.voice-phase {
+  min-width: 120px;
+  font-size: 1.1rem;
+  font-weight: 800;
+}
+.phase-speaking {
+  color: var(--accent);
+}
+.phase-listening {
+  color: var(--ok);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.phase-listening::before {
+  content: '';
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+  vertical-align: middle;
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+.rate {
+  display: flex;
+  flex-direction: column;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.rate input {
+  width: 110px;
+  accent-color: var(--accent);
 }

@@ -23,6 +23,33 @@ export const sayLocation = (task) =>
 
 export const sayPick = (task) => `Pick ${task.qty_requested} ${task.unit}`
 
+// "Pick 5 box. Only 5 of 8 in the slot." when the slot couldn't cover the line.
+function sayPickWithNote(state) {
+  const ordered = state.orderedBySku[state.task.sku]
+  return ordered && ordered > state.task.qty_requested
+    ? `${sayPick(state.task)}. Only ${state.task.qty_requested} of ${ordered} in the slot.`
+    : sayPick(state.task)
+}
+
+const sayShortQuestion = (state, qty) => `You said ${qty} of ${state.task.qty_requested}. Is that a short?`
+
+/**
+ * What Nova is asking right now, worded exactly as the reducer words it.
+ * Used by voice to (re)speak the current prompt; null when nothing is asked.
+ */
+export function promptFor(state) {
+  switch (state.step) {
+    case 'waiting_for_check_digit':
+      return sayLocation(state.task)
+    case 'waiting_for_quantity':
+      return sayPickWithNote(state)
+    case 'confirming_short':
+      return sayShortQuestion(state, state.pendingQty)
+    default:
+      return null
+  }
+}
+
 // ---- State --------------------------------------------------------------------
 
 export const initialState = {
@@ -38,7 +65,7 @@ export const initialState = {
 }
 
 let nextLineId = 1
-const line = (who, text, tone = 'normal') => ({ id: nextLineId++, who, text, tone })
+const line = (who, text, tone = 'normal', note = null) => ({ id: nextLineId++, who, text, tone, note })
 const nova = (state, text, tone) => [...state.transcript, line('nova', text, tone)]
 
 export function pickReducer(state, action) {
@@ -47,7 +74,8 @@ export function pickReducer(state, action) {
       return { ...state, busy: action.busy }
 
     case 'picker_said':
-      return { ...state, transcript: [...state.transcript, line('picker', action.text)] }
+      // note: optional small text, e.g. which speech alternative was used
+      return { ...state, transcript: [...state.transcript, line('picker', action.text, 'normal', action.note)] }
 
     case 'nova_said':
       return { ...state, transcript: nova(state, action.text, action.tone) }
@@ -76,19 +104,13 @@ export function pickReducer(state, action) {
         transcript: nova(state, sayLocation(action.task)),
       }
 
-    case 'check_ok': {
-      const ordered = state.orderedBySku[state.task.sku]
-      const reduced = ordered && ordered > state.task.qty_requested
-      const text = reduced
-        ? `${sayPick(state.task)}. Only ${state.task.qty_requested} of ${ordered} in the slot.`
-        : sayPick(state.task)
+    case 'check_ok':
       return {
         ...state,
         step: 'waiting_for_quantity',
         checkDigit: action.checkDigit,
-        transcript: nova(state, text),
+        transcript: nova(state, sayPickWithNote(state)),
       }
-    }
 
     case 'check_wrong': // stay on the same step
       return { ...state, transcript: nova(state, 'Check the label and try again', 'error') }
@@ -98,11 +120,7 @@ export function pickReducer(state, action) {
         ...state,
         step: 'confirming_short',
         pendingQty: action.qty,
-        transcript: nova(
-          state,
-          `You said ${action.qty} of ${state.task.qty_requested}. Is that a short?`,
-          'warn',
-        ),
+        transcript: nova(state, sayShortQuestion(state, action.qty), 'warn'),
       }
 
     case 'short_declined':
