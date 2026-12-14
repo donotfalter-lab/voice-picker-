@@ -12,7 +12,10 @@ export default function Transcript({ lines }) {
       {lines.map((l) => (
         <div key={l.id} className={`say say-${l.who} tone-${l.tone}`}>
           <span className="who">{l.who === 'nova' ? 'Nova' : 'You'}</span>
-          <span>{l.text}</span>
+          <span>
+            {l.text}
+            {l.note && <small className="note"> {l.note}</small>}
+          </span>
         </div>
       ))}
       <div ref={endRef} />

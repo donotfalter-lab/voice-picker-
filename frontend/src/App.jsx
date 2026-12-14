@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 import * as api from './api.js'
 import CurrentPick from './components/CurrentPick.jsx'
@@ -6,21 +6,29 @@ import InputBar from './components/InputBar.jsx'
 import OrderList from './components/OrderList.jsx'
 import ShelfLabels from './components/ShelfLabels.jsx'
 import Transcript from './components/Transcript.jsx'
+import VoiceControls from './components/VoiceControls.jsx'
 import { initialState, pickReducer } from './pickFlow.js'
+import { useTrackedReducer } from './useTrackedReducer.js'
+import { useVoiceSession } from './useVoiceSession.js'
+import { isSupported } from './voice.js'
 import './App.css'
 
+const voiceSupport = isSupported()
+
 export default function App() {
-  const [state, dispatch] = useReducer(pickReducer, initialState)
+  const [state, dispatch, stateRef, whenSettled] = useTrackedReducer(pickReducer, initialState)
   const [orders, setOrders] = useState([])
   const [slots, setSlots] = useState([])
+  const [micOn, setMicOn] = useState(false)
 
   const refreshOrders = useCallback(() => api.listOrders().then(setOrders), [])
   const refreshSlots = useCallback(() => api.listInventory().then(setSlots), [])
 
   useEffect(() => {
+    // Loads data only. Voice is never started from an effect.
     refreshOrders().catch((e) => dispatch({ type: 'nova_said', text: e.message, tone: 'error' }))
     refreshSlots().catch(() => {})
-  }, [refreshOrders, refreshSlots])
+  }, [refreshOrders, refreshSlots, dispatch])
 
   // Run one API step: block input while it's in flight, and turn any API
   // error into a Nova line without leaving the current step.
@@ -76,45 +84,86 @@ export default function App() {
       else await loadNextTask(state.order.id)
     })
 
-  // The picker typed something. What it means depends on the step.
-  function handleAnswer(answer) {
-    dispatch({ type: 'picker_said', text: answer })
+  // The picker answered (typed, or voice turned into the same text).
+  // What it means depends on the step. Returns a promise for any API work,
+  // so the voice loop can wait for it.
+  //   heard: what speech recognition heard (shown instead of the answer)
+  //   note:  small text, e.g. which speech alternative was used
+  function handleAnswer(answer, heard, note) {
+    dispatch({ type: 'picker_said', text: heard ?? answer, note })
 
     if (state.step === 'waiting_for_check_digit') {
       if (!/^\d+$/.test(answer)) {
         dispatch({ type: 'nova_said', text: 'Say the check digit on the label', tone: 'error' })
-        return
+        return Promise.resolve()
       }
       const digit = Number(answer)
-      run(async () => {
+      return run(async () => {
         const { ok } = await api.verifyLocation(state.task.task_id, digit)
         dispatch(ok ? { type: 'check_ok', checkDigit: digit } : { type: 'check_wrong' })
       })
-      return
     }
 
     if (state.step === 'waiting_for_quantity') {
       if (!/^\d+$/.test(answer)) {
         dispatch({ type: 'nova_said', text: 'Say the quantity as a number', tone: 'error' })
-        return
+        return Promise.resolve()
       }
       const qty = Number(answer)
       // Too many goes to the API on purpose: it answers with a clear 400.
-      if (qty < state.task.qty_requested) dispatch({ type: 'ask_short', qty })
-      else confirm(qty)
-      return
+      if (qty < state.task.qty_requested) {
+        dispatch({ type: 'ask_short', qty })
+        return Promise.resolve()
+      }
+      return confirm(qty)
     }
 
     if (state.step === 'confirming_short') {
       const yes = /^(y|yes|short)$/i.test(answer)
       const no = /^(n|no)$/i.test(answer)
-      if (yes) confirm(state.pendingQty)
-      else if (no) dispatch({ type: 'short_declined' })
+      if (yes) return confirm(state.pendingQty)
+      if (no) dispatch({ type: 'short_declined' })
       else dispatch({ type: 'nova_said', text: 'Say yes or no', tone: 'error' })
     }
+    return Promise.resolve()
+  }
+
+  const voice = useVoiceSession({
+    stateRef,
+    whenSettled,
+    dispatch,
+    handleAnswer,
+    onStopped: () => setMicOn(false), // "stop", or the mic was blocked
+  })
+
+  // One path for typed input: while a voice session runs, typing goes to it
+  // (Nova stops talking, the typed answer wins). Otherwise, as before.
+  function handleTyped(text) {
+    if (!voice.submitTyped(text)) handleAnswer(text)
+  }
+
+  // Voice starts only from these clicks, never from an effect.
+  function onStart(order) {
+    const done = startOrder(order)
+    if (micOn) voice.start({ after: done })
+  }
+  function onResume(order) {
+    const done = resumeOrder(order)
+    if (micOn) voice.start({ after: done })
+  }
+  function toggleMic() {
+    if (micOn) {
+      voice.stop()
+      setMicOn(false)
+      return
+    }
+    setMicOn(true)
+    const midOrder = ['waiting_for_check_digit', 'waiting_for_quantity', 'confirming_short'].includes(state.step)
+    if (midOrder) voice.start({ sayPromptNow: true })
   }
 
   function backToOrders() {
+    voice.stop()
     dispatch({ type: 'back_to_orders' })
     refreshOrders().catch((e) => dispatch({ type: 'nova_said', text: e.message, tone: 'error' }))
   }
@@ -126,6 +175,14 @@ export default function App() {
       <header className="top-bar">
         <h1>Nova</h1>
         {state.order && <span className="top-order">{state.order.order_number}</span>}
+        <VoiceControls
+          support={voiceSupport}
+          micOn={micOn}
+          onToggle={toggleMic}
+          phase={voice.active ? voice.phase : 'off'}
+          rate={voice.rate}
+          onRate={voice.setRate}
+        />
         {picking && (
           <button className="small-button" onClick={backToOrders} disabled={state.busy}>
             Orders
@@ -136,7 +193,7 @@ export default function App() {
       <main className="layout">
         <div className="main-column">
           {!picking && (
-            <OrderList orders={orders} onStart={startOrder} onResume={resumeOrder} busy={state.busy} />
+            <OrderList orders={orders} onStart={onStart} onResume={onResume} busy={state.busy} />
           )}
 
           <CurrentPick
@@ -154,7 +211,7 @@ export default function App() {
             </section>
           )}
 
-          <InputBar step={state.step} busy={state.busy} onSubmit={handleAnswer} />
+          <InputBar step={state.step} busy={state.busy} onSubmit={handleTyped} />
           <Transcript lines={state.transcript} />
         </div>
 
