@@ -1,122 +1,165 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
+import { useCallback, useEffect, useReducer, useState } from 'react'
+
+import * as api from './api.js'
+import CurrentPick from './components/CurrentPick.jsx'
+import InputBar from './components/InputBar.jsx'
+import OrderList from './components/OrderList.jsx'
+import ShelfLabels from './components/ShelfLabels.jsx'
+import Transcript from './components/Transcript.jsx'
+import { initialState, pickReducer } from './pickFlow.js'
 import './App.css'
 
-function App() {
-  const [count, setCount] = useState(0)
+export default function App() {
+  const [state, dispatch] = useReducer(pickReducer, initialState)
+  const [orders, setOrders] = useState([])
+  const [slots, setSlots] = useState([])
+
+  const refreshOrders = useCallback(() => api.listOrders().then(setOrders), [])
+  const refreshSlots = useCallback(() => api.listInventory().then(setSlots), [])
+
+  useEffect(() => {
+    refreshOrders().catch((e) => dispatch({ type: 'nova_said', text: e.message, tone: 'error' }))
+    refreshSlots().catch(() => {})
+  }, [refreshOrders, refreshSlots])
+
+  // Run one API step: block input while it's in flight, and turn any API
+  // error into a Nova line without leaving the current step.
+  async function run(work) {
+    dispatch({ type: 'busy', busy: true })
+    try {
+      await work()
+    } catch (e) {
+      dispatch({ type: 'nova_said', text: e.message, tone: 'error' })
+    } finally {
+      dispatch({ type: 'busy', busy: false })
+    }
+  }
+
+  async function loadNextTask(orderId) {
+    const next = await api.getNextTask(orderId)
+    if (next.task) dispatch({ type: 'task_loaded', task: next.task, picksLeft: next.picks_left })
+    else dispatch({ type: 'order_complete' })
+  }
+
+  // Start: create the tasks, and mention any line the pick slot can't cover.
+  const startOrder = (order) =>
+    run(async () => {
+      const started = await api.startOrder(order.id)
+      const orderedBySku = Object.fromEntries(started.lines.map((l) => [l.sku, l.qty_ordered]))
+      const notes = started.lines
+        .filter((l) => l.short_by > 0)
+        .map((l) =>
+          l.pick_task_id === null
+            ? `SKU ${l.sku}: none available, short ${l.short_by}.`
+            : `SKU ${l.sku}: only ${l.qty_allocated} of ${l.qty_ordered} in the slot` +
+              (l.drop_requested ? ', drop requested.' : '.'),
+        )
+      dispatch({ type: 'order_opened', order, orderedBySku, notes })
+      await loadNextTask(order.id)
+    })
+
+  // Resume: tasks already exist, so skip /start.
+  const resumeOrder = (order) =>
+    run(async () => {
+      const detail = await api.getOrder(order.id)
+      const orderedBySku = Object.fromEntries(detail.lines.map((l) => [l.sku, l.quantity]))
+      dispatch({ type: 'order_opened', order, orderedBySku, notes: [] })
+      await loadNextTask(order.id)
+    })
+
+  const confirm = (qty) =>
+    run(async () => {
+      const result = await api.confirmPick(state.task.task_id, state.checkDigit, qty)
+      dispatch({ type: 'pick_confirmed', result })
+      await refreshSlots() // watch inventory drop on the shelf labels
+      if (result.order_complete) dispatch({ type: 'order_complete' })
+      else await loadNextTask(state.order.id)
+    })
+
+  // The picker typed something. What it means depends on the step.
+  function handleAnswer(answer) {
+    dispatch({ type: 'picker_said', text: answer })
+
+    if (state.step === 'waiting_for_check_digit') {
+      if (!/^\d+$/.test(answer)) {
+        dispatch({ type: 'nova_said', text: 'Say the check digit on the label', tone: 'error' })
+        return
+      }
+      const digit = Number(answer)
+      run(async () => {
+        const { ok } = await api.verifyLocation(state.task.task_id, digit)
+        dispatch(ok ? { type: 'check_ok', checkDigit: digit } : { type: 'check_wrong' })
+      })
+      return
+    }
+
+    if (state.step === 'waiting_for_quantity') {
+      if (!/^\d+$/.test(answer)) {
+        dispatch({ type: 'nova_said', text: 'Say the quantity as a number', tone: 'error' })
+        return
+      }
+      const qty = Number(answer)
+      // Too many goes to the API on purpose: it answers with a clear 400.
+      if (qty < state.task.qty_requested) dispatch({ type: 'ask_short', qty })
+      else confirm(qty)
+      return
+    }
+
+    if (state.step === 'confirming_short') {
+      const yes = /^(y|yes|short)$/i.test(answer)
+      const no = /^(n|no)$/i.test(answer)
+      if (yes) confirm(state.pendingQty)
+      else if (no) dispatch({ type: 'short_declined' })
+      else dispatch({ type: 'nova_said', text: 'Say yes or no', tone: 'error' })
+    }
+  }
+
+  function backToOrders() {
+    dispatch({ type: 'back_to_orders' })
+    refreshOrders().catch((e) => dispatch({ type: 'nova_said', text: e.message, tone: 'error' }))
+  }
+
+  const picking = state.step !== 'choosing_order' || state.order !== null
 
   return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.jsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
+    <div className="app">
+      <header className="top-bar">
+        <h1>Nova</h1>
+        {state.order && <span className="top-order">{state.order.order_number}</span>}
+        {picking && (
+          <button className="small-button" onClick={backToOrders} disabled={state.busy}>
+            Orders
+          </button>
+        )}
+      </header>
 
-      <div className="ticks"></div>
+      <main className="layout">
+        <div className="main-column">
+          {!picking && (
+            <OrderList orders={orders} onStart={startOrder} onResume={resumeOrder} busy={state.busy} />
+          )}
 
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
+          <CurrentPick
+            task={state.task}
+            picksLeft={state.picksLeft}
+            orderedQty={state.task ? state.orderedBySku[state.task.sku] : undefined}
+          />
 
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
+          {state.step === 'order_complete' && (
+            <section className="complete">
+              <div className="complete-text">Order complete</div>
+              <button className="big-button" onClick={backToOrders}>
+                Back to orders
+              </button>
+            </section>
+          )}
+
+          <InputBar step={state.step} busy={state.busy} onSubmit={handleAnswer} />
+          <Transcript lines={state.transcript} />
+        </div>
+
+        <ShelfLabels slots={slots} currentCode={state.task?.code} />
+      </main>
+    </div>
   )
 }
-
-export default App

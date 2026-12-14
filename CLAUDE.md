@@ -48,6 +48,7 @@ docker compose logs -f api            # follow api logs
 docker compose exec api pytest        # run backend tests
 ./scripts/reset_db.sh                 # wipe + reseed the warehouse (schema.sql then seed.sql)
 docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /db/practice.sql'
+cp frontend/.env.example frontend/.env   # first time; set VITE_API_URL to your API port
 cd frontend && npm install && npm run dev   # React app (http://localhost:5173)
 docker compose down                   # stop (add -v to wipe the database volume)
 ```
