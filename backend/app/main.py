@@ -1,11 +1,12 @@
 import psycopg
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.config import settings
 from app.db import get_conn
-from app.routers import inventory, locations, orders
+from app.picking import NotFound, PickError
+from app.routers import inventory, locations, orders, picking
 
 app = FastAPI(title="Nova Voice Picking API")
 
@@ -20,6 +21,18 @@ app.add_middleware(
 app.include_router(orders.router)
 app.include_router(inventory.router)
 app.include_router(locations.router)
+app.include_router(picking.router)
+
+
+# Business-rule errors from picking.py become clear HTTP answers.
+@app.exception_handler(PickError)
+def pick_error_to_400(request: Request, exc: PickError):
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@app.exception_handler(NotFound)
+def not_found_to_404(request: Request, exc: NotFound):
+    return JSONResponse(status_code=404, content={"detail": str(exc)})
 
 
 @app.get("/health")

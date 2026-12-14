@@ -65,3 +65,16 @@ def fresh_warehouse(create_test_database):
 @pytest.fixture
 def client():
     return TestClient(app)
+
+
+@pytest.fixture
+def conn(fresh_warehouse):
+    """A connection to the freshly rebuilt test warehouse, rows as dicts.
+
+    For tests that call picking.py directly. Committed at the end of the
+    test (harmless: the next test rebuilds everything anyway).
+    """
+    from psycopg.rows import dict_row
+
+    with psycopg.connect(TEST_DATABASE_URL, row_factory=dict_row) as c:
+        yield c
